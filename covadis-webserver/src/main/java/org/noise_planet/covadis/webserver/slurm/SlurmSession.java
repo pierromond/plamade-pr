@@ -53,7 +53,6 @@ public class SlurmSession implements AutoCloseable {
             new SlurmJobKnownStatus("DEADLINE", true, true), // Job exceeded its deadline
             new SlurmJobKnownStatus("NODE_FAIL", true, true), // Job terminated due to failure of one or more nodes
             new SlurmJobKnownStatus("OUT_OF_MEMORY", true, true), // Job ran out of memory
-            new SlurmJobKnownStatus("REVOKED", true, true), // Job was revoked by the system
             new SlurmJobKnownStatus("SPECIAL_EXIT", true, true) // Job exited with a special exit code
     };
 
