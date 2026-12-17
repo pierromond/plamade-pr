@@ -174,18 +174,33 @@ def exec(Connection connection, Map input, ProgressVisitor progress) {
         """.toString(), progress)
 
         // Building attributes for the selected buildings.
-        // The department is the one containing the building centroid.
+        // Keep only the most recent millésime (annee/refprod) per idbat so older
+        // rows cannot duplicate population or building attributes. The department
+        // is the one containing the building centroid.
         runSql(pgConnection, """
             DROP TABLE IF EXISTS uueid_building_attrs;
             CREATE TEMP TABLE uueid_building_attrs AS
+            WITH building_latest AS (
+                SELECT DISTINCT ON (b.idbat)
+                       b.idbat, b.geom3d, COALESCE(b.nb_logts_c, 0)::integer AS nb_logts_c
+                FROM cbs_uge_input.c_batiment_s_${projectionName} b
+                JOIN (SELECT DISTINCT idbat FROM uueid_filtered) si
+                  ON si.idbat = b.idbat
+                ORDER BY b.idbat, b.annee DESC NULLS LAST, b.refprod DESC NULLS LAST
+            ),
+            population_latest AS (
+                SELECT DISTINCT ON (pop.idbat) pop.idbat, pop.pop_bat
+                FROM cbs_uge_input.c_population_${projectionName} pop
+                JOIN (SELECT DISTINCT idbat FROM uueid_filtered) si
+                  ON si.idbat = pop.idbat
+                ORDER BY pop.idbat, pop.annee DESC NULLS LAST, pop.refprod DESC NULLS LAST
+            )
             SELECT b.idbat,
-                   COALESCE(MAX(pop.pop_bat), 0)::double precision AS pop,
-                   COALESCE(MAX(b.nb_logts_c), 0)::integer          AS nb_logts_c,
-                   COALESCE(MAX(dep.insee_dep), 'UNKNOWN')          AS insee_dep
-            FROM cbs_uge_input.c_batiment_s_${projectionName} b
-            JOIN (SELECT DISTINCT idbat FROM uueid_filtered) si
-              ON si.idbat = b.idbat
-            LEFT JOIN cbs_uge_input.c_population_${projectionName} pop
+                   COALESCE(pop.pop_bat, 0)::double precision AS pop,
+                   b.nb_logts_c,
+                   COALESCE(dep.insee_dep, 'UNKNOWN') AS insee_dep
+            FROM building_latest b
+            LEFT JOIN population_latest pop
                    ON pop.idbat = b.idbat
             LEFT JOIN LATERAL (
                 SELECT d.insee_dep
@@ -193,17 +208,22 @@ def exec(Connection connection, Map input, ProgressVisitor progress) {
                 WHERE ST_Intersects(ST_Centroid(b.geom3d), d.the_geom)
                 ORDER BY d.insee_dep
                 LIMIT 1
-            ) dep ON true
-            GROUP BY b.idbat;
+            ) dep ON true;
             CREATE INDEX ON uueid_building_attrs(idbat);
+            -- ERP associations are also filtered on the latest millésime.
             DROP TABLE IF EXISTS uueid_building_erps;
             CREATE TEMP TABLE uueid_building_erps AS
-            SELECT DISTINCT s.idbat, s.iderps, bs.erps_nature
-            FROM (SELECT DISTINCT idbat FROM uueid_filtered) si
-            JOIN cbs_uge_input.c_correspond_batiment_batimentsensible_${projectionName} s
-              ON s.idbat = si.idbat
+            WITH correspond_latest AS (
+                SELECT DISTINCT ON (s.idbat, s.iderps) s.idbat, s.iderps
+                FROM cbs_uge_input.c_correspond_batiment_batimentsensible_${projectionName} s
+                JOIN (SELECT DISTINCT idbat FROM uueid_filtered) si
+                  ON si.idbat = s.idbat
+                ORDER BY s.idbat, s.iderps, s.annee DESC NULLS LAST, s.refprod DESC NULLS LAST
+            )
+            SELECT DISTINCT c.idbat, c.iderps, bs.erps_nature
+            FROM correspond_latest c
             JOIN cbs_uge_input.c_batimentsensible_${projectionName} bs
-              ON bs.iderps = s.iderps
+              ON bs.iderps = c.iderps
             WHERE bs.erps_nature IS NOT NULL;
             CREATE INDEX ON uueid_building_erps(idbat);
         """.toString(), progress)

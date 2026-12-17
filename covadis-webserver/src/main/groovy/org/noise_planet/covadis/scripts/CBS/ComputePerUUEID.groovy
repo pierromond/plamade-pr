@@ -1798,6 +1798,11 @@ static boolean GenerateReceiversFiltered(Connection h2Connection, Logger logger,
 
 /**
  * Fetches buildings within the specified envelope.
+ *
+ * <p>For each source table, only the most recent millésime
+ * ({@code annee}/{@code refprod}) is kept per building or ERP association so
+ * older rows cannot duplicate {@code BUILDINGS} and population values.</p>
+ *
  * @param input The input map.
  * @param pgConnection The PostgreSQL database connection.
  * @param extractionEnvelopeGeometry The extraction envelope geometry.
@@ -1809,12 +1814,35 @@ static fetchBuildings(Map input, Connection pgConnection, String extractionEnvel
     Logger logger = LoggerFactory.getLogger(this.class)
     logger.info("Fetch buildings..")
     def projectionName = input.projectionName
-    def tableQuery = """SELECT ST_Force2D(b.geom3d) as the_geom, b.bat_haut as height, b.idbat, COALESCE(p.pop_bat, 0) as pop, COALESCE(b.nb_logts_c, 0) as nb_logts_c, b.bat_idtopo, bs.erps_nature, s.iderps
-             FROM cbs_uge_input.c_batiment_s_${projectionName} b 
-                LEFT JOIN cbs_uge_input.c_population_${projectionName} p ON b.idbat = p.idbat  
-                LEFT JOIN cbs_uge_input.c_correspond_batiment_batimentsensible_${projectionName} s ON b.idbat = s.idbat
-                LEFT JOIN cbs_uge_input.c_batimentsensible_${projectionName} bs ON s.iderps = bs.iderps
-             WHERE ST_Intersects(b.geom3d, '${extractionEnvelopeGeometry}'::geometry)"""
+    // Keep only the most recent millésime (annee/refprod) for each source table.
+    // Otherwise older rows duplicate BUILDINGS, population and ERP associations.
+    def tableQuery = """WITH building_latest AS (
+                SELECT DISTINCT ON (b.idbat)
+                       ST_Force2D(b.geom3d) AS the_geom,
+                       b.bat_haut AS height,
+                       b.idbat,
+                       COALESCE(b.nb_logts_c, 0) AS nb_logts_c,
+                       b.bat_idtopo
+                FROM cbs_uge_input.c_batiment_s_${projectionName} b
+                WHERE ST_Intersects(b.geom3d, '${extractionEnvelopeGeometry}'::geometry)
+                ORDER BY b.idbat, b.annee DESC NULLS LAST, b.refprod DESC NULLS LAST
+             ), population_latest AS (
+                SELECT DISTINCT ON (p.idbat) p.idbat, p.pop_bat
+                FROM cbs_uge_input.c_population_${projectionName} p
+                JOIN building_latest bl ON bl.idbat = p.idbat
+                ORDER BY p.idbat, p.annee DESC NULLS LAST, p.refprod DESC NULLS LAST
+             ), correspond_latest AS (
+                SELECT DISTINCT ON (s.idbat, s.iderps) s.idbat, s.iderps
+                FROM cbs_uge_input.c_correspond_batiment_batimentsensible_${projectionName} s
+                JOIN building_latest bl ON bl.idbat = s.idbat
+                ORDER BY s.idbat, s.iderps, s.annee DESC NULLS LAST, s.refprod DESC NULLS LAST
+             )
+             SELECT bl.the_geom, bl.height, bl.idbat, COALESCE(p.pop_bat, 0) AS pop,
+                    bl.nb_logts_c, bl.bat_idtopo, bs.erps_nature
+             FROM building_latest bl
+                LEFT JOIN population_latest p ON bl.idbat = p.idbat
+                LEFT JOIN correspond_latest s ON bl.idbat = s.idbat
+                LEFT JOIN cbs_uge_input.c_batimentsensible_${projectionName} bs ON s.iderps = bs.iderps"""
 
     try( Statement st = pgConnection.createStatement()
          ResultSet rs = st.executeQuery(tableQuery)) {
